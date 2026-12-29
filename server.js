@@ -302,6 +302,49 @@ app.get('/api/boss/report/summary', auth, async (req, res) => {
     res.json({ summary: rows });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+// ========== НАСТРОЙКИ ОБЪЕКТА ==========
+
+// Получить текущие настройки
+app.get('/api/boss/settings', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'boss') return res.status(403).json({ error: 'Только для руководителя' });
+    const { rows } = await pool.query('SELECT * FROM settings WHERE id = 1');
+    res.json({ settings: rows[0] });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Сохранить настройки объекта
+app.post('/api/boss/settings', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'boss') return res.status(403).json({ error: 'Только для руководителя' });
+    const { site_name, site_lat, site_lon, site_radius, shift_start, late_minutes } = req.body;
+
+    if (!site_name || !site_name.trim()) return res.status(400).json({ error: 'Укажите название объекта' });
+    const lat = parseFloat(site_lat);
+    const lon = parseFloat(site_lon);
+    if (isNaN(lat) || lat < -90 || lat > 90) return res.status(400).json({ error: 'Неверная широта' });
+    if (isNaN(lon) || lon < -180 || lon > 180) return res.status(400).json({ error: 'Неверная долгота' });
+    const radius = parseInt(site_radius);
+    if (isNaN(radius) || radius < 10 || radius > 10000) return res.status(400).json({ error: 'Радиус от 10 до 10000 м' });
+    if (!/^\d{1,2}:\d{2}$/.test(shift_start || '')) return res.status(400).json({ error: 'Время в формате ЧЧ:ММ (например 09:00)' });
+    const lateMin = parseInt(late_minutes);
+    if (isNaN(lateMin) || lateMin < 0 || lateMin > 180) return res.status(400).json({ error: 'Опоздание от 0 до 180 минут' });
+
+    await pool.query(`
+      UPDATE settings SET 
+        site_name = $1, 
+        site_lat = $2, 
+        site_lon = $3, 
+        site_radius = $4, 
+        shift_start = $5, 
+        late_minutes = $6 
+      WHERE id = 1
+    `, [site_name.trim(), lat, lon, radius, shift_start, lateMin]);
+
+    const { rows } = await pool.query('SELECT * FROM settings WHERE id = 1');
+    res.json({ settings: rows[0] });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`🚀 Сервер «Смена» запущен на порту ${PORT}`);
