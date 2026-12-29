@@ -404,6 +404,49 @@ app.delete('/api/boss/workers/:id', auth, async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
+app.get('/api/boss/workers', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'boss') return res.status(403).json({ error: 'Только для руководителя' });
+    const { rows } = await pool.query(`SELECT id, full_name, phone, approved, created_at FROM users WHERE role = 'worker' ORDER BY approved DESC, full_name`);
+    res.json({ workers: rows });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/boss/workers/:id', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'boss') return res.status(403).json({ error: 'Только для руководителя' });
+    await pool.query('DELETE FROM users WHERE id = $1 AND role = $2', [req.params.id, 'worker']);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/boss/report/shifts', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'boss') return res.status(403).json({ error: 'Только для руководителя' });
+    const { from, to } = req.query;
+    const params = [];
+    let sql = `SELECT s.*, u.full_name, u.phone FROM shifts s JOIN users u ON s.user_id = u.id WHERE 1=1`;
+    if (from) { params.push(from); sql += ` AND s.start_time >= $${params.length}::date`; }
+    if (to) { params.push(to); sql += ` AND s.start_time < ($${params.length}::date + INTERVAL '1 day')`; }
+    sql += ' ORDER BY s.start_time DESC LIMIT 1000';
+    const { rows } = await pool.query(sql, params);
+    res.json({ shifts: rows });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/boss/report/summary', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'boss') return res.status(403).json({ error: 'Только для руководителя' });
+    const { from, to } = req.query;
+    const params = [];
+    let whereDate = '';
+    if (from) { params.push(from); whereDate += ` AND s.start_time >= $${params.length}::date`; }
+    if (to) { params.push(to); whereDate += ` AND s.start_time < ($${params.length}::date + INTERVAL '1 day')`; }
+    const sql = `SELECT u.id, u.full_name, u.phone, COUNT(s.id) FILTER (WHERE s.end_time IS NOT NULL) as completed_shifts, COUNT(s.id) FILTER (WHERE s.end_time IS NULL) as open_shifts, COUNT(s.id) FILTER (WHERE s.is_late = TRUE) as late_count, COALESCE(ROUND(SUM(EXTRACT(EPOCH FROM (s.end_time - s.start_time))/3600) FILTER (WHERE s.end_time IS NOT NULL)::numeric, 1), 0) as total_hours FROM users u LEFT JOIN shifts s ON s.user_id = u.id ${whereDate} WHERE u.role = 'worker' AND u.approved = TRUE GROUP BY u.id, u.full_name, u.phone ORDER BY total_hours DESC, u.full_name`;
+    const { rows } = await pool.query(sql, params);
+    res.json({ summary: rows });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
 app.listen(PORT, '0.0.0.0', () => {
   console.log('==============================================');
   console.log(`🚀 Сервер «Смена» запущен на порту ${PORT}`);
