@@ -1,369 +1,254 @@
-import React, { useState, useEffect, useRef } from 'react';
-import {
-  StyleSheet, Text, View, TextInput, TouchableOpacity,
-  ActivityIndicator, Alert, ScrollView, Image, SafeAreaView,
-  StatusBar, RefreshControl
-} from 'react-native';
-import { CameraView, useCameraPermissions } from 'expo-camera';
-import * as Location from 'expo-location';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+const express = require('express');
+const multer = require('multer');
+const jwt = require('jsonwebtoken');
+const cors = require('cors');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { Pool } = require('pg');
 
-const API_URL = 'http://192.168.1.125:3000';
+const app = express();
+const PORT = process.env.PORT || 3000;
+const JWT_SECRET = process.env.JWT_SECRET || 'smena-secret-key-2025';
 
-const time = (d) =>
-  new Date(d).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const UPLOADS_DIR = path.join(__dirname, 'uploads');
+if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
-// Отправка фото на сервер
-const sendPhoto = (path, token, form) =>
-  new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', API_URL + path);
-    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-    xhr.timeout = 30000;
-    xhr.onload = () => {
-      if (xhr.status === 200) return resolve();
-      let message = `Ошибка сервера ${xhr.status}`;
-      try { message = JSON.parse(xhr.responseText).error || message; } catch (e) {}
-      reject(new Error(message));
-    };
-    xhr.onerror = () => reject(new Error('Нет связи с сервером'));
-    xhr.ontimeout = () => reject(new Error('Сервер не отвечает'));
-    xhr.send(form);
-  });
+const pool = new Pool({
+  connectionString: 'postgresql://neondb_owner:npg_9ZjaXnwWS8iA@ep-hidden-butterfly-bhynb86q-pooler.c-10.eu-central-1.aws.neon.tech/neondb?sslmode=require',
+  ssl: { rejectUnauthorized: false }
+});
 
-export default function App() {
-  const [token, setToken] = useState(null);
-  const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
+app.use(cors());
+app.use((req, res, next) => {
+  res.setHeader('ngrok-skip-browser-warning', 'true');
+  next();
+});
+app.use(express.json());
+app.use('/uploads', express.static(UPLOADS_DIR));
 
-  const [isLogin, setIsLogin] = useState(true);
-  const [fullName, setFullName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname) || '.jpg';
+    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`);
+  },
+});
+const upload = multer({ storage, limits: { fileSize: 15 * 1024 * 1024 } });
 
-  const [openShift, setOpenShift] = useState(null);
-  const [cameraActive, setCameraActive] = useState(false);
-  const [camPermission, requestCamPermission] = useCameraPermissions();
-  const cameraRef = useRef(null);
+const normPhone = (p = '') => {
+  const d = String(p).replace(/\D/g, '');
+  return d.length >= 10 ? d.slice(-10) : d;
+};
 
-  const [bossData, setBossData] = useState({ onShift: [], done: [], pending: [] });
-  const [refreshing, setRefreshing] = useState(false);
-
-  useEffect(() => {
-    (async () => {
-      const saved = await AsyncStorage.getItem('@token');
-      if (saved) {
-        setToken(saved);
-        await loadMe(saved);
-      }
-      setLoading(false);
-    })();
-  }, []);
-
-  const logout = async () => {
-    await AsyncStorage.removeItem('@token');
-    setToken(null);
-    setUser(null);
-    setOpenShift(null);
-  };
-
-  const loadBoss = async (t) => {
-    try {
-      const res = await fetch(`${API_URL}/api/boss/dashboard`, {
-        headers: { Authorization: `Bearer ${t}` }
-      });
-      if (res.ok) setBossData(await res.json());
-    } catch (e) {
-      console.log(e);
-    }
-  };
-
-  const loadMe = async (t) => {
-    try {
-      const res = await fetch(`${API_URL}/api/me`, {
-        headers: { Authorization: `Bearer ${t}` }
-      });
-      if (!res.ok) return logout();
-      const data = await res.json();
-      setUser(data.user);
-      setOpenShift(data.openShift);
-      if (data.user.role === 'boss') await loadBoss(t);
-    } catch (e) {
-      Alert.alert('Нет связи с сервером', 'Проверьте, что сервер запущен и телефон в той же сети Wi-Fi.');
-    }
-  };
-
-  const handleAuth = async () => {
-    if (!phone || !password) return Alert.alert('Заполните телефон и пароль');
-    if (!isLogin && !fullName.trim()) return Alert.alert('Введите фамилию и имя');
-    setBusy(true);
-    try {
-      const res = await fetch(`${API_URL}/api/auth/${isLogin ? 'login' : 'register'}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fullName, phone, password })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Ошибка');
-      await AsyncStorage.setItem('@token', data.token);
-      setToken(data.token);
-      await loadMe(data.token);
-    } catch (e) {
-      Alert.alert('Ошибка', e.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const openCamera = async () => {
-    if (!camPermission?.granted) {
-      const cam = await requestCamPermission();
-      if (!cam.granted) return Alert.alert('Разрешите доступ к камере в настройках');
-    }
-    const loc = await Location.requestForegroundPermissionsAsync();
-    if (!loc.granted) return Alert.alert('Разрешите доступ к геопозиции в настройках');
-    setCameraActive(true);
-  };
-
-  const takePhoto = async () => {
-    if (!cameraRef.current || busy) return;
-    setBusy(true);
-    try {
-      const photo = await cameraRef.current.takePictureAsync({ quality: 0.4 });
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-
-      const form = new FormData();
-      form.append('photo', { uri: photo.uri, name: 'shift.jpg', type: 'image/jpeg' });
-      form.append('lat', String(pos.coords.latitude));
-      form.append('lon', String(pos.coords.longitude));
-
-      await sendPhoto(openShift ? '/api/shifts/end' : '/api/shifts/start', token, form);
-
-      setCameraActive(false);
-      Alert.alert(openShift ? '🔴 Смена завершена!' : '🟢 Смена открыта!');
-      await loadMe(token);
-    } catch (e) {
-      Alert.alert('Ошибка', e.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const approve = async (id) => {
-    try {
-      await fetch(`${API_URL}/api/boss/workers/${id}/approve`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      await loadBoss(token);
-    } catch (e) {
-      Alert.alert('Ошибка', e.message);
-    }
-  };
-
-  const refresh = async () => {
-    setRefreshing(true);
-    await loadBoss(token);
-    setRefreshing(false);
-  };
-
-  if (loading) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color="#22d3ee" />
-      </View>
-    );
-  }
-
-  // КАМЕРА: сверху видео, кнопки под ним
-  if (cameraActive) {
-    return (
-      <View style={styles.camScreen}>
-        <CameraView style={styles.camera} facing="front" ref={cameraRef} />
-        <View style={styles.camPanel}>
-          <TouchableOpacity style={styles.camSide} onPress={() => setCameraActive(false)} disabled={busy}>
-            <Text style={styles.camCancel}>Отмена</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.shutter} onPress={takePhoto} disabled={busy}>
-            {busy ? <ActivityIndicator color="#22d3ee" /> : <View style={styles.shutterInner} />}
-          </TouchableOpacity>
-          <View style={styles.camSide} />
-        </View>
-      </View>
-    );
-  }
-
-  // ВХОД
-  if (!token || !user) {
-    return (
-      <SafeAreaView style={styles.container}>
-        <StatusBar barStyle="light-content" />
-        <ScrollView contentContainerStyle={styles.authBox} keyboardShouldPersistTaps="handled">
-          <Text style={styles.logo}>📋 СМЕНА</Text>
-          <Text style={styles.subLogo}>{isLogin ? 'Вход в систему' : 'Регистрация сотрудника'}</Text>
-          {!isLogin && (
-            <TextInput style={styles.input} placeholder="Фамилия и Имя" placeholderTextColor="#64748b"
-              value={fullName} onChangeText={setFullName} />
-          )}
-          <TextInput style={styles.input} placeholder="Номер телефона" placeholderTextColor="#64748b"
-            keyboardType="phone-pad" value={phone} onChangeText={setPhone} />
-          <TextInput style={styles.input} placeholder="Пароль (от 6 символов)" placeholderTextColor="#64748b"
-            secureTextEntry value={password} onChangeText={setPassword} />
-          <TouchableOpacity style={styles.btnPrimary} onPress={handleAuth} disabled={busy}>
-            {busy ? <ActivityIndicator color="#fff" /> : (
-              <Text style={styles.btnText}>{isLogin ? 'Войти' : 'Зарегистрироваться'}</Text>
-            )}
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => setIsLogin(!isLogin)} style={{ marginTop: 20 }}>
-            <Text style={styles.linkText}>
-              {isLogin ? 'Первый раз? Зарегистрироваться' : 'Уже есть аккаунт? Войти'}
-            </Text>
-          </TouchableOpacity>
-        </ScrollView>
-      </SafeAreaView>
-    );
-  }
-
-  // ОЖИДАНИЕ ОДОБРЕНИЯ
-  if (!user.approved) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.title}>⏳ Заявка на рассмотрении</Text>
-        <TouchableOpacity style={styles.btnPrimary} onPress={() => loadMe(token)}>
-          <Text style={styles.btnText}>Проверить статус</Text>
-        </TouchableOpacity>
-        <TouchableOpacity onPress={logout} style={{ marginTop: 20 }}>
-          <Text style={styles.linkText}>Выйти</Text>
-        </TouchableOpacity>
-      </View>
-    );
-  }
-
-  const header = (role) => (
-    <View style={styles.header}>
-      <View>
-        <Text style={styles.greeting}>{role}</Text>
-        <Text style={styles.headerName}>{user.fullName}</Text>
-      </View>
-      <TouchableOpacity onPress={logout} style={styles.logoutBtn}>
-        <Text style={styles.logoutText}>Выход</Text>
-      </TouchableOpacity>
-    </View>
-  );
-
-  // КАБИНЕТ РУКОВОДИТЕЛЯ
-  if (user.role === 'boss') {
-    return (
-      <SafeAreaView style={styles.container}>
-        <StatusBar barStyle="light-content" />
-        {header('👑 Руководитель')}
-        <ScrollView
-          contentContainerStyle={{ padding: 16 }}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor="#22d3ee" />}
-        >
-          {bossData.pending.length > 0 && (
-            <View style={styles.section}>
-              <Text style={[styles.sectionTitle, { color: '#f59e0b' }]}>⚠️ Заявки ({bossData.pending.length})</Text>
-              {bossData.pending.map((p) => (
-                <View key={p.id} style={styles.card}>
-                  <Text style={styles.cardName}>{p.full_name}</Text>
-                  <Text style={styles.cardSub}>Тел: {p.phone}</Text>
-                  <TouchableOpacity style={styles.btnApprove} onPress={() => approve(p.id)}>
-                    <Text style={styles.btnText}>Одобрить доступ</Text>
-                  </TouchableOpacity>
-                </View>
-              ))}
-            </View>
-          )}
-
-          <View style={styles.section}>
-            <Text style={[styles.sectionTitle, { color: '#22c55e' }]}>🟢 Сейчас на смене ({bossData.onShift.length})</Text>
-            {bossData.onShift.length === 0 && <Text style={styles.cardSub}>Никого нет</Text>}
-            {bossData.onShift.map((s) => (
-              <View key={s.id} style={[styles.card, styles.row]}>
-                <Image source={{ uri: API_URL + s.start_photo }} style={styles.avatar} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.cardName}>{s.full_name}</Text>
-                  <Text style={styles.cardSub}>Пришёл: {time(s.start_time)}</Text>
-                  <Text style={styles.cardSub}>📍 {s.start_place}</Text>
-                  {s.is_late && <Text style={{ color: '#f59e0b' }}>⏰ Опоздал</Text>}
-                </View>
-              </View>
-            ))}
-          </View>
-
-          <View style={styles.section}>
-            <Text style={[styles.sectionTitle, { color: '#94a3b8' }]}>🏁 Завершили смену ({bossData.done.length})</Text>
-            {bossData.done.map((s) => (
-              <View key={s.id} style={styles.card}>
-                <Text style={styles.cardName}>{s.full_name}</Text>
-                <Text style={styles.cardSub}>{time(s.start_time)} – {time(s.end_time)}</Text>
-              </View>
-            ))}
-          </View>
-        </ScrollView>
-      </SafeAreaView>
-    );
-  }
-
-  // ЭКРАН РАБОЧЕГО
-  return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" />
-      {header('👷 Сотрудник')}
-      <View style={styles.workerBody}>
-        <View style={styles.statusCard}>
-          <Text style={[styles.statusValue, { color: openShift ? '#22c55e' : '#f87171' }]}>
-            {openShift ? '🟢 ВЫ НА СМЕНЕ' : '🔴 НЕ НА СМЕНЕ'}
-          </Text>
-          {openShift && <Text style={styles.cardSub}>Начало: {time(openShift.start_time)}</Text>}
-        </View>
-        <TouchableOpacity
-          style={[styles.actionBtn, { backgroundColor: openShift ? '#ef4444' : '#22c55e' }]}
-          onPress={openCamera}
-        >
-          <Text style={styles.actionBtnText}>{openShift ? '🚪 ЗАКОНЧИТЬ СМЕНУ' : '📸 НАЧАТЬ СМЕНУ'}</Text>
-        </TouchableOpacity>
-      </View>
-    </SafeAreaView>
-  );
+function hashPass(pass, salt = crypto.randomBytes(16).toString('hex')) {
+  return `${salt}:${crypto.scryptSync(pass, salt, 64).toString('hex')}`;
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0f172a' },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#0f172a', padding: 24 },
-  authBox: { flexGrow: 1, justifyContent: 'center', padding: 24 },
-  logo: { fontSize: 32, fontWeight: '900', color: '#22d3ee', textAlign: 'center', marginBottom: 8 },
-  subLogo: { fontSize: 16, color: '#94a3b8', textAlign: 'center', marginBottom: 32 },
-  input: { backgroundColor: '#1e293b', color: '#fff', padding: 16, borderRadius: 12, marginBottom: 14, fontSize: 16 },
-  btnPrimary: { backgroundColor: '#0284c7', padding: 16, borderRadius: 12, alignItems: 'center', alignSelf: 'stretch' },
-  btnText: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  linkText: { color: '#22d3ee', textAlign: 'center', fontSize: 14 },
-  title: { fontSize: 20, fontWeight: '700', color: '#fff', marginBottom: 24 },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16 },
-  greeting: { color: '#94a3b8', fontSize: 14 },
-  headerName: { color: '#fff', fontSize: 18, fontWeight: '700' },
-  logoutBtn: { backgroundColor: '#334155', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8 },
-  logoutText: { color: '#cbd5e1', fontSize: 13 },
-  section: { marginBottom: 24 },
-  sectionTitle: { fontSize: 18, fontWeight: '700', marginBottom: 12 },
-  card: { backgroundColor: '#1e293b', padding: 16, borderRadius: 12, marginBottom: 10 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  cardName: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  cardSub: { color: '#94a3b8', fontSize: 13, marginTop: 4 },
-  avatar: { width: 60, height: 60, borderRadius: 30, backgroundColor: '#334155' },
-  btnApprove: { backgroundColor: '#22c55e', padding: 10, borderRadius: 8, marginTop: 10, alignItems: 'center' },
-  workerBody: { flex: 1, justifyContent: 'center', padding: 20 },
-  statusCard: { backgroundColor: '#1e293b', padding: 24, borderRadius: 16, alignItems: 'center', marginBottom: 30 },
-  statusValue: { fontSize: 24, fontWeight: '900' },
-  actionBtn: { padding: 24, borderRadius: 16, alignItems: 'center' },
-  actionBtnText: { color: '#fff', fontSize: 20, fontWeight: '900' },
-  camScreen: { flex: 1, backgroundColor: '#000' },
-  camera: { flex: 1 },
-  camPanel: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 20, paddingBottom: 45 },
-  camSide: { width: 80 },
-  camCancel: { color: '#fff', fontSize: 17 },
-  shutter: { width: 80, height: 80, borderRadius: 40, borderWidth: 5, borderColor: '#22d3ee', justifyContent: 'center', alignItems: 'center' },
-  shutterInner: { width: 60, height: 60, borderRadius: 30, backgroundColor: '#fff' }
+function verifyPass(pass, stored) {
+  const [salt, key] = stored.split(':');
+  return key === crypto.scryptSync(pass, salt, 64).toString('hex');
+}
+
+function distanceMeters(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const toRad = (v) => (v * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+async function auth(req, res, next) {
+  const token = req.headers.authorization?.split(' ')[1];
+  if (!token) return res.status(401).json({ error: 'Нет токена авторизации' });
+  try {
+    const payload = jwt.verify(token, JWT_SECRET);
+    const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [payload.id]);
+    if (!rows.length) return res.status(401).json({ error: 'Пользователь не найден' });
+    req.user = rows[0];
+    next();
+  } catch {
+    res.status(401).json({ error: 'Сессия истекла, войдите снова' });
+  }
+}
+
+app.get('/', async (_req, res) => {
+  res.send('<h2>✅ Сервер «Смена» работает и подключен к облаку Neon!</h2>');
+});
+
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const { fullName, phone, password } = req.body;
+    const p = normPhone(phone);
+    if (!fullName || fullName.trim().length < 2) return res.status(400).json({ error: 'Введите имя' });
+    if (p.length < 10) return res.status(400).json({ error: 'Неверный формат телефона' });
+    if (!password || password.length < 6) return res.status(400).json({ error: 'Пароль от 6 символов' });
+
+    const exists = await pool.query('SELECT id FROM users WHERE phone = $1', [p]);
+    if (exists.rows.length) return res.status(400).json({ error: 'Этот телефон уже зарегистрирован' });
+
+    const countRes = await pool.query('SELECT COUNT(*) FROM users');
+    const isFirst = parseInt(countRes.rows[0].count, 10) === 0;
+    const id = crypto.randomUUID();
+    const role = isFirst ? 'boss' : 'worker';
+    const approved = isFirst;
+
+    await pool.query(
+      'INSERT INTO users (id, full_name, phone, password_hash, role, approved) VALUES ($1, $2, $3, $4, $5, $6)',
+      [id, fullName.trim(), p, hashPass(password), role, approved]
+    );
+
+    const token = jwt.sign({ id }, JWT_SECRET, { expiresIn: '90d' });
+    res.json({ token, user: { id, fullName: fullName.trim(), phone: p, role, approved } });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const p = normPhone(req.body.phone);
+    const { rows } = await pool.query('SELECT * FROM users WHERE phone = $1', [p]);
+    const user = rows[0];
+    if (!user || !verifyPass(req.body.password || '', user.password_hash)) {
+      return res.status(400).json({ error: 'Неверный телефон или пароль' });
+    }
+    const token = jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: '90d' });
+    res.json({
+      token,
+      user: { id: user.id, fullName: user.full_name, phone: user.phone, role: user.role, approved: user.approved }
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/api/me', auth, async (req, res) => {
+  try {
+    const shiftRes = await pool.query(
+      'SELECT * FROM shifts WHERE user_id = $1 AND end_time IS NULL ORDER BY id DESC LIMIT 1',
+      [req.user.id]
+    );
+    const settingsRes = await pool.query('SELECT * FROM settings WHERE id = 1');
+    res.json({
+      user: {
+        id: req.user.id,
+        fullName: req.user.full_name,
+        phone: req.user.phone,
+        role: req.user.role,
+        approved: req.user.approved
+      },
+      openShift: shiftRes.rows[0] || null,
+      settings: settingsRes.rows[0]
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post('/api/shifts/start', auth, upload.single('photo'), async (req, res) => {
+  try {
+    if (!req.user.approved) return res.status(403).json({ error: 'Доступ ещё не одобрен' });
+    if (!req.file) return res.status(400).json({ error: 'Фото с камеры обязательно' });
+
+    const openCheck = await pool.query('SELECT id FROM shifts WHERE user_id = $1 AND end_time IS NULL', [req.user.id]);
+    if (openCheck.rows.length) return res.status(400).json({ error: 'Смена уже открыта' });
+
+    const lat = parseFloat(req.body.lat);
+    const lon = parseFloat(req.body.lon);
+    const { rows: sett } = await pool.query('SELECT * FROM settings WHERE id = 1');
+    const s = sett[0];
+
+    const dist = Math.round(distanceMeters(lat, lon, s.site_lat, s.site_lon));
+    const inside = dist <= s.site_radius;
+    const place = `${s.site_name}, ${dist} м`;
+
+    const now = new Date();
+    const [sh, sm] = s.shift_start.split(':').map(Number);
+    const isLate = (now.getHours() * 60 + now.getMinutes()) > (sh * 60 + sm + s.late_minutes);
+    const photoUrl = `/uploads/${req.file.filename}`;
+
+    const insertRes = await pool.query(`
+      INSERT INTO shifts (user_id, start_photo, start_lat, start_lon, start_place, start_inside, is_late)
+      VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *
+    `, [req.user.id, photoUrl, lat, lon, place, inside, isLate]);
+
+    res.json({ shift: insertRes.rows[0] });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post('/api/shifts/end', auth, upload.single('photo'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'Фото с камеры обязательно' });
+
+    const { rows: openShifts } = await pool.query(
+      'SELECT * FROM shifts WHERE user_id = $1 AND end_time IS NULL ORDER BY id DESC LIMIT 1',
+      [req.user.id]
+    );
+    if (!openShifts.length) return res.status(400).json({ error: 'Вы не на смене' });
+
+    const lat = parseFloat(req.body.lat);
+    const lon = parseFloat(req.body.lon);
+    const { rows: sett } = await pool.query('SELECT * FROM settings WHERE id = 1');
+    const s = sett[0];
+
+    const dist = Math.round(distanceMeters(lat, lon, s.site_lat, s.site_lon));
+    const inside = dist <= s.site_radius;
+    const place = `${s.site_name}, ${dist} м`;
+    const photoUrl = `/uploads/${req.file.filename}`;
+
+    const updated = await pool.query(`
+      UPDATE shifts 
+      SET end_time = NOW(), end_photo = $1, end_lat = $2, end_lon = $3, end_place = $4, end_inside = $5
+      WHERE id = $6 RETURNING *
+    `, [photoUrl, lat, lon, place, inside, openShifts[0].id]);
+
+    res.json({ shift: updated.rows[0] });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/api/boss/dashboard', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'boss') return res.status(403).json({ error: 'Только для руководителя' });
+
+    const shiftsRes = await pool.query(`
+      SELECT s.*, u.full_name as full_name 
+      FROM shifts s
+      JOIN users u ON s.user_id = u.id
+      WHERE s.end_time IS NULL OR s.start_time >= CURRENT_DATE
+      ORDER BY s.start_time DESC
+    `);
+
+    const workersRes = await pool.query("SELECT id, full_name, phone FROM users WHERE role = 'worker' AND approved = TRUE");
+    const pendingRes = await pool.query("SELECT id, full_name, phone, created_at FROM users WHERE role = 'worker' AND approved = FALSE");
+
+    const onShift = shiftsRes.rows.filter(s => !s.end_time);
+    const done = shiftsRes.rows.filter(s => s.end_time);
+    const absent = workersRes.rows.filter(w => !shiftsRes.rows.some(s => s.user_id === w.id));
+
+    res.json({ onShift, done, absent, pending: pendingRes.rows });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post('/api/boss/workers/:id/approve', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'boss') return res.status(403).json({ error: 'Только для руководителя' });
+    await pool.query('UPDATE users SET approved = TRUE WHERE id = $1', [req.params.id]);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log('==============================================');
+  console.log(`🚀 Сервер «Смена» запущен на порту ${PORT}`);
+  console.log('==============================================');
 });
