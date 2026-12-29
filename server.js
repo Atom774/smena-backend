@@ -346,6 +346,14 @@ app.post('/api/boss/settings', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ВРЕМЕННО: чистка старых ссылок на фото
+app.get('/api/admin/cleanup-photos', async (_req, res) => {
+  try {
+    const r1 = await pool.query(`UPDATE shifts SET start_photo = NULL WHERE start_photo LIKE '/uploads/%' OR start_photo LIKE '%onrender.com/uploads/%'`);
+    const r2 = await pool.query(`UPDATE shifts SET end_photo = NULL WHERE end_photo LIKE '/uploads/%' OR end_photo LIKE '%onrender.com/uploads/%'`);
+    res.json({ ok: true, start_cleaned: r1.rowCount, end_cleaned: r2.rowCount });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`🚀 Сервер «Смена» запущен на порту ${PORT}`);
 });
