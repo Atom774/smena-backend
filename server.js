@@ -354,6 +354,32 @@ app.get('/api/admin/cleanup-photos', async (_req, res) => {
     res.json({ ok: true, start_cleaned: r1.rowCount, end_cleaned: r2.rowCount });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+
+// ========== УДАЛЕНИЕ СМЕН ==========
+
+// Удалить одну смену
+app.delete('/api/boss/shifts/:id', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'boss') return res.status(403).json({ error: 'Только для руководителя' });
+    const r = await pool.query('DELETE FROM shifts WHERE id = $1 RETURNING id', [req.params.id]);
+    if (!r.rows.length) return res.status(404).json({ error: 'Смена не найдена' });
+    res.json({ ok: true, deleted_id: req.params.id });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Удалить все смены за период (на случай "чистки" тестовых данных)
+app.post('/api/boss/shifts/delete-range', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'boss') return res.status(403).json({ error: 'Только для руководителя' });
+    const { from, to, user_id } = req.body;
+    if (!from || !to) return res.status(400).json({ error: 'Укажите период from и to' });
+    const params = [from, to];
+    let sql = `DELETE FROM shifts WHERE start_time >= $1::date AND start_time < ($2::date + INTERVAL '1 day')`;
+    if (user_id) { params.push(user_id); sql += ` AND user_id = $3`; }
+    const r = await pool.query(sql, params);
+    res.json({ ok: true, deleted_count: r.rowCount });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`🚀 Сервер «Смена» запущен на порту ${PORT}`);
 });
